@@ -1,0 +1,44 @@
+{
+  "fps": 30,
+  "crf": 18,
+  "preset": "medium",
+  "audio_fade_sec": 0.015,
+  "segments": [
+    {
+      "start": 2.35,
+      "end": 122.65,
+      "speed": 1.0,
+      "comment": "Intro and main explanation (trimmed 2.35s dead start)"
+    },
+    {
+      "start": 122.65,
+      "end": 136.15,
+      "speed": 3.0,
+      "comment": "Fast-forward window switching and prompt paste (~4.5s, audio muted)"
+    },
+    {
+      "start": 136.15,
+      "end": 206.75,
+      "speed": 1.0,
+      "comment": "Prompt setup (removed failed mic take 206.75-215.35)"
+    },
+    {
+      "start": 215.35,
+      "end": 238.65,
+      "speed": 1.0,
+      "comment": "Clean retake and generation launch"
+    },
+    {
+      "start": 238.65,
+      "end": 1428.80,
+      "speed": 180.0,
+      "comment": "AI wait timelapse capped to ~6.6s (audio muted via anullsrc)"
+    },
+    {
+      "start": 1428.80,
+      "end": 1605.40,
+      "speed": 1.0,
+      "comment": "Final demo and wrap-up (trimmed trailing silence)"
+    }
+  ]
+}
