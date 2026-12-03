@@ -217,16 +217,33 @@ def polish_audio_two_pass(
     dereverb: bool = False,
     deesser: bool = False,
 ) -> None:
-    """Apply highpass, optional gentle de-reverb/de-esser, and two-pass EBU R128 loudness normalization."""
+    """Apply highpass, optional gentle room-EQ/de-esser, and two-pass EBU R128 loudness normalization."""
     pre_filters: List[str] = []
     if highpass_hz > 0:
         pre_filters.append(f"highpass=f={highpass_hz}")
     if dereverb:
-        pre_filters.append("afftdn=nr=8:nf=-50:tn=1")
-        pre_filters.append("compand=attacks=0.05:decays=0.25:points=-80/-80|-55/-62|-40/-40|0/0")
+        # Cut boxy room resonance (~300 Hz) without gating/compand pumping or denoiser chirps
+        pre_filters.append("equalizer=f=300:t=q:w=1.2:g=-2.5")
+
+    base_chain = ",".join(pre_filters)
+    base_prefix = f"{base_chain}," if base_chain else ""
+
     if deesser:
-        pre_filters.append("deesser=i=0.45:m=0.5:f=0.5:s=o")
-        pre_filters.append("highshelf=f=7500:g=-2.5")
+        # Probe raw loudness first so deesser operates at normal speech levels (~ -18 LUFS)
+        probe = subprocess.run([
+            ffmpeg, "-y", "-i", str(src), "-vn",
+            "-af", f"{base_prefix}loudnorm=I={target_lufs}:TP={target_tp}:LRA=11:print_format=json",
+            "-f", "null", "-",
+        ], stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True, check=True)
+        pm = re.search(r"\{[^{}]*\"input_i\"[^{}]*\}", probe.stderr, re.DOTALL)
+        if pm:
+            raw_i = float(json.loads(pm.group(0))["input_i"])
+            pre_gain = max(0.0, min(26.0, (target_lufs - 2.0) - raw_i))
+            if pre_gain > 1.0:
+                pre_filters.append(f"volume={pre_gain:.1f}dB")
+        pre_filters.append("deesser=i=0.35:m=0.45:f=0.5:s=o")
+        pre_filters.append("highshelf=f=7000:g=-2.5")
+
     pre_chain = ",".join(pre_filters)
     prefix = f"{pre_chain}," if pre_chain else ""
 
