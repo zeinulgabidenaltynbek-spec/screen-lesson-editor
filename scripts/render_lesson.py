@@ -123,6 +123,7 @@ def main() -> None:
     parser.add_argument("--target-lufs", type=float, default=None, help="Target integrated loudness in LUFS (default: -16.0)")
     parser.add_argument("--target-tp", type=float, default=None, help="Target true peak in dBTP (default: -1.5)")
     parser.add_argument("--dereverb", action="store_true", help="Apply gentle room-echo and noise-floor reduction before loudnorm")
+    parser.add_argument("--deesser", action="store_true", help="Tame harsh sibilance ('s', 'ts' whistling) before loudnorm")
     args = parser.parse_args()
 
     src = Path(args.input).resolve()
@@ -192,7 +193,8 @@ def main() -> None:
         target_tp = float(args.target_tp if args.target_tp is not None else edl.get("target_tp", -1.5))
         highpass_hz = int(edl.get("highpass_hz", 85))
         dereverb = bool(args.dereverb or edl.get("dereverb", False))
-        polish_audio_two_pass(ffmpeg, raw_concat, out, target_lufs, target_tp, highpass_hz, dereverb)
+        deesser = bool(args.deesser or edl.get("deesser", False))
+        polish_audio_two_pass(ffmpeg, raw_concat, out, target_lufs, target_tp, highpass_hz, dereverb, deesser)
         if not args.keep_temp:
             raw_concat.unlink(missing_ok=True)
 
@@ -213,18 +215,22 @@ def polish_audio_two_pass(
     target_tp: float = -1.5,
     highpass_hz: int = 85,
     dereverb: bool = False,
+    deesser: bool = False,
 ) -> None:
-    """Apply highpass, optional gentle de-reverb, and two-pass EBU R128 loudness normalization."""
+    """Apply highpass, optional gentle de-reverb/de-esser, and two-pass EBU R128 loudness normalization."""
     pre_filters: List[str] = []
     if highpass_hz > 0:
         pre_filters.append(f"highpass=f={highpass_hz}")
     if dereverb:
-        pre_filters.append("afftdn=nr=12:nf=-50:tn=1")
+        pre_filters.append("afftdn=nr=8:nf=-50:tn=1")
         pre_filters.append("compand=attacks=0.05:decays=0.25:points=-80/-80|-55/-62|-40/-40|0/0")
+    if deesser:
+        pre_filters.append("deesser=i=0.45:m=0.5:f=0.5:s=o")
+        pre_filters.append("highshelf=f=7500:g=-2.5")
     pre_chain = ",".join(pre_filters)
     prefix = f"{pre_chain}," if pre_chain else ""
 
-    print(f"[*] Audio pass 1/2: measuring loudness (target {target_lufs:.1f} LUFS, dereverb={dereverb})...", flush=True)
+    print(f"[*] Audio pass 1/2: measuring loudness (target {target_lufs:.1f} LUFS, dereverb={dereverb}, deesser={deesser})...", flush=True)
     pass1 = subprocess.run([
         ffmpeg, "-y", "-i", str(src), "-vn",
         "-af", f"{prefix}loudnorm=I={target_lufs}:TP={target_tp}:LRA=11:print_format=json",

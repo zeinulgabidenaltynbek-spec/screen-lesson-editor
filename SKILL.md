@@ -20,7 +20,7 @@ Use this skill whenever the user wants to edit raw screen-recording lessons or t
 5. **CPU INT8 inference only (unless GPU is explicitly configured).**
    Run `faster-whisper` with `device="cpu"`, `compute_type="int8"`, and `--threads 4` by default so transcription works reliably on laptops without CUDA.
 6. **Normalize loudness and clean up room acoustics.**
-   Raw screen recordings are often recorded too quietly (`-35` to `-45 LUFS`) or with room echo. `render_lesson.py` automatically runs a post-concat `highpass=f=85` + two-pass EBU R128 `loudnorm` to `-16.0 LUFS` / `-1.5 dBTP` (with `-c:v copy`). Pass `--dereverb` (or `"dereverb": true` in `edl.json`) when the raw mic has noticeable room echo or background hiss.
+   Raw screen recordings are often recorded too quietly (`-35` to `-45 LUFS`) or with room echo. `render_lesson.py` automatically runs a post-concat `highpass=f=85` + two-pass EBU R128 `loudnorm` to `-16.0 LUFS` / `-1.5 dBTP` (with `-c:v copy`). Pass `--dereverb` (or `"dereverb": true` in `edl.json`) when the raw mic has noticeable room echo or background hiss, and `--deesser` (or `"deesser": true`) when boosting quiet mics makes "s"/"ts" sibilants whistle.
 7. **Verify and clean up.**
    Every rendered lesson must pass `verify_lesson.py` (`|video_dur - audio_dur| <= 0.10s` and `integrated_lufs` in `-20..-13 LUFS`) and a visual check of `final_check.jpg`. Delete temporary `.wav` and per-segment temp clips before finishing. Keep private user paths, credentials, and raw lesson files out of public artifacts.
 
@@ -121,7 +121,7 @@ python scripts/render_lesson.py \
   --work-dir "<work_dir>"
 ```
 
-Pass `--dereverb` if the raw mic has room echo/reverb, `--no-loudnorm` to skip loudness normalization, or `--keep-temp` only if you need to debug individual rendered segment files.
+Pass `--dereverb` if the raw mic has room echo/reverb, `--deesser` to tame harsh sibilants, `--no-loudnorm` to skip loudness normalization, or `--keep-temp` only if you need to debug individual rendered segment files.
 
 ### Step 5: Verify Output and Clean Up
 
