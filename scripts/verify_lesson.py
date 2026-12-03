@@ -8,12 +8,13 @@ overview contact sheet, and optionally run a sanity-check Whisper transcript.
 import argparse
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
 import time
 from pathlib import Path
-from typing import Optional
+from typing import Dict, Optional
 
 if sys.platform == "win32":
     try:
@@ -83,6 +84,35 @@ def check_streams(video_path: Path) -> dict:
     return info
 
 
+def check_loudness(video_path: Path) -> Dict[str, object]:
+    """Measure integrated LUFS, true peak dBTP, and LRA via FFmpeg loudnorm."""
+    res = subprocess.run([
+        get_ffmpeg(), "-y", "-i", str(video_path), "-vn",
+        "-af", "loudnorm=I=-16:TP=-1.5:LRA=11:print_format=json",
+        "-f", "null", "-",
+    ], stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True, check=True)
+    m = re.search(r"\{[^{}]*\"input_i\"[^{}]*\}", res.stderr, re.DOTALL)
+    if not m:
+        return {"loudness_ok": False, "error": "Could not parse loudnorm output"}
+    stats = json.loads(m.group(0))
+    lufs = float(stats["input_i"])
+    tp = float(stats["input_tp"])
+    lra = float(stats["input_lra"])
+    loudness_ok = (-20.0 <= lufs <= -13.0) and (tp <= -0.8)
+    print(f"[*] Verified audio: I={lufs:.2f} LUFS | TP={tp:.2f} dBTP | LRA={lra:.2f} LU | ok={loudness_ok}")
+    if not loudness_ok:
+        print(
+            f"[!] WARNING: Audio loudness out of target range (-16 LUFS / <= -1.5 dBTP): I={lufs:.2f}, TP={tp:.2f}",
+            file=sys.stderr,
+        )
+    return {
+        "integrated_lufs": round(lufs, 2),
+        "true_peak_dbtp": round(tp, 2),
+        "lra_lu": round(lra, 2),
+        "loudness_ok": loudness_ok,
+    }
+
+
 def render_final_sheet(video_path: Path, duration: float, out_jpg: Path) -> None:
     step = max(2.0, duration / 28.0)
     subprocess.run([
@@ -147,6 +177,7 @@ def main() -> None:
     out_dir.mkdir(parents=True, exist_ok=True)
 
     info = check_streams(video_path)
+    info.update(check_loudness(video_path))
     (out_dir / "verify_probe.json").write_text(json.dumps(info, ensure_ascii=False, indent=2), encoding="utf-8")
     render_final_sheet(video_path, info["video_duration"], out_dir / "final_check.jpg")
 

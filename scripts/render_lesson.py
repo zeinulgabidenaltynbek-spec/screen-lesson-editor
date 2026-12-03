@@ -7,11 +7,12 @@ on sped-up segments, and lossless concat demuxer assembly (zero A/V drift).
 
 import argparse
 import json
+import re
 import shutil
 import subprocess
 import sys
 from pathlib import Path
-from typing import Any, Dict, List, Tuple
+from typing import Any, Dict, List, Optional, Tuple
 
 if sys.platform == "win32":
     try:
@@ -118,6 +119,10 @@ def main() -> None:
     parser.add_argument("--output", required=True, help="Path to final output MP4")
     parser.add_argument("--work-dir", default=None, help="Directory for temporary segments (default: alongside output)")
     parser.add_argument("--keep-temp", action="store_true", help="Keep temporary segment files after concat")
+    parser.add_argument("--no-loudnorm", action="store_true", help="Skip two-pass EBU R128 loudness normalization")
+    parser.add_argument("--target-lufs", type=float, default=None, help="Target integrated loudness in LUFS (default: -16.0)")
+    parser.add_argument("--target-tp", type=float, default=None, help="Target true peak in dBTP (default: -1.5)")
+    parser.add_argument("--dereverb", action="store_true", help="Apply gentle room-echo and noise-floor reduction before loudnorm")
     args = parser.parse_args()
 
     src = Path(args.input).resolve()
@@ -170,14 +175,26 @@ def main() -> None:
     list_file.write_text("\n".join(f"file '{p.as_posix()}'" for p in seg_paths), encoding="utf-8")
 
     print(f"[*] Concatenating {len(seg_paths)} segments (expected duration: {total_dur:.2f}s)...", flush=True)
+    audio_norm = bool(edl.get("audio_norm", True)) and not args.no_loudnorm
+    raw_concat = (work_dir / f"{out.stem}_raw_concat.mp4") if audio_norm else out
+
     subprocess.run([
         ffmpeg, "-y",
         "-f", "concat", "-safe", "0",
         "-i", str(list_file),
         "-c", "copy",
         "-movflags", "+faststart",
-        str(out),
+        str(raw_concat),
     ], stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, check=True)
+
+    if audio_norm:
+        target_lufs = float(args.target_lufs if args.target_lufs is not None else edl.get("target_lufs", -16.0))
+        target_tp = float(args.target_tp if args.target_tp is not None else edl.get("target_tp", -1.5))
+        highpass_hz = int(edl.get("highpass_hz", 85))
+        dereverb = bool(args.dereverb or edl.get("dereverb", False))
+        polish_audio_two_pass(ffmpeg, raw_concat, out, target_lufs, target_tp, highpass_hz, dereverb)
+        if not args.keep_temp:
+            raw_concat.unlink(missing_ok=True)
 
     if not args.keep_temp:
         shutil.rmtree(seg_dir, ignore_errors=True)
@@ -186,6 +203,58 @@ def main() -> None:
             shutil.rmtree(work_dir, ignore_errors=True)
 
     print(f"[+] Done: {out}")
+
+
+def polish_audio_two_pass(
+    ffmpeg: str,
+    src: Path,
+    out: Path,
+    target_lufs: float = -16.0,
+    target_tp: float = -1.5,
+    highpass_hz: int = 85,
+    dereverb: bool = False,
+) -> None:
+    """Apply highpass, optional gentle de-reverb, and two-pass EBU R128 loudness normalization."""
+    pre_filters: List[str] = []
+    if highpass_hz > 0:
+        pre_filters.append(f"highpass=f={highpass_hz}")
+    if dereverb:
+        pre_filters.append("afftdn=nr=12:nf=-50:tn=1")
+        pre_filters.append("compand=attacks=0.05:decays=0.25:points=-80/-80|-55/-62|-40/-40|0/0")
+    pre_chain = ",".join(pre_filters)
+    prefix = f"{pre_chain}," if pre_chain else ""
+
+    print(f"[*] Audio pass 1/2: measuring loudness (target {target_lufs:.1f} LUFS, dereverb={dereverb})...", flush=True)
+    pass1 = subprocess.run([
+        ffmpeg, "-y", "-i", str(src), "-vn",
+        "-af", f"{prefix}loudnorm=I={target_lufs}:TP={target_tp}:LRA=11:print_format=json",
+        "-f", "null", "-",
+    ], stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True, check=True)
+
+    m = re.search(r"\{[^{}]*\"input_i\"[^{}]*\}", pass1.stderr, re.DOTALL)
+    if not m:
+        raise RuntimeError(f"Failed to parse loudnorm stats from FFmpeg output:\n{pass1.stderr[-1000:]}")
+    stats = json.loads(m.group(0))
+    print(
+        f"[*] Measured raw audio: I={stats['input_i']} LUFS, TP={stats['input_tp']} dBTP, LRA={stats['input_lra']} LU",
+        flush=True,
+    )
+
+    ln_pass2 = (
+        f"{prefix}loudnorm=I={target_lufs}:TP={target_tp}:LRA=11:"
+        f"measured_I={stats['input_i']}:measured_TP={stats['input_tp']}:"
+        f"measured_LRA={stats['input_lra']}:measured_thresh={stats['input_thresh']}:"
+        f"offset={stats['target_offset']}:linear=true"
+    )
+    print("[*] Audio pass 2/2: normalizing with video stream copy...", flush=True)
+    subprocess.run([
+        ffmpeg, "-y", "-i", str(src),
+        "-c:v", "copy",
+        "-af", ln_pass2,
+        "-c:a", "aac", "-b:a", "192k", "-ar", "48000", "-ac", "2",
+        "-movflags", "+faststart",
+        str(out),
+    ], stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True, check=True)
 
 
 if __name__ == "__main__":

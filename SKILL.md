@@ -19,8 +19,10 @@ Use this skill whenever the user wants to edit raw screen-recording lessons or t
    Snap every `start` and `end` to the target FPS grid (`fps = 30` by default). Render each EDL segment individually with a `15ms` (`0.015s`) audio fade-in/fade-out on `1.0x` segments, force even dimensions, set `video_track_timescale = fps * 1000`, and concatenate via FFmpeg concat demuxer (`-c copy -movflags +faststart`). This prevents `split=N` RAM spikes and A/V sync drift.
 5. **CPU INT8 inference only (unless GPU is explicitly configured).**
    Run `faster-whisper` with `device="cpu"`, `compute_type="int8"`, and `--threads 4` by default so transcription works reliably on laptops without CUDA.
-6. **Verify and clean up.**
-   Every rendered lesson must pass `verify_lesson.py` (`|video_dur - audio_dur| <= 0.10s`) and a visual check of `final_check.jpg`. Delete temporary `.wav` and per-segment temp clips before finishing. Keep private user paths, credentials, and raw lesson files out of public artifacts.
+6. **Normalize loudness and clean up room acoustics.**
+   Raw screen recordings are often recorded too quietly (`-35` to `-45 LUFS`) or with room echo. `render_lesson.py` automatically runs a post-concat `highpass=f=85` + two-pass EBU R128 `loudnorm` to `-16.0 LUFS` / `-1.5 dBTP` (with `-c:v copy`). Pass `--dereverb` (or `"dereverb": true` in `edl.json`) when the raw mic has noticeable room echo or background hiss.
+7. **Verify and clean up.**
+   Every rendered lesson must pass `verify_lesson.py` (`|video_dur - audio_dur| <= 0.10s` and `integrated_lufs` in `-20..-13 LUFS`) and a visual check of `final_check.jpg`. Delete temporary `.wav` and per-segment temp clips before finishing. Keep private user paths, credentials, and raw lesson files out of public artifacts.
 
 ## Workflow (5 Steps)
 
@@ -119,7 +121,7 @@ python scripts/render_lesson.py \
   --work-dir "<work_dir>"
 ```
 
-Pass `--keep-temp` only if you need to debug individual rendered segment files.
+Pass `--dereverb` if the raw mic has room echo/reverb, `--no-loudnorm` to skip loudness normalization, or `--keep-temp` only if you need to debug individual rendered segment files.
 
 ### Step 5: Verify Output and Clean Up
 
@@ -136,7 +138,7 @@ python scripts/verify_lesson.py \
 ```
 
 Verification checklist:
-1. Check `verify_probe.json` (and stdout) to confirm `sync_ok: true` (`|video_dur - audio_dur| <= 0.10s`).
+1. Check `verify_probe.json` (and stdout) to confirm `sync_ok: true` (`|video_dur - audio_dur| <= 0.10s`) and `loudness_ok: true` (`integrated_lufs` around `-16.0 LUFS`, `true_peak_dbtp <= -0.8`).
 2. Inspect `<work_dir>/verify/final_check.jpg` to ensure clean transitions, proper framing, and zero black frames or leaked secrets.
 3. Skim `<stem>_transcript.txt` (if `--transcribe` was enabled) to confirm smooth flow and no duplicated takes.
 4. Remove large temporary files (`audio_16k.wav`, temporary segment directories) once verified.
